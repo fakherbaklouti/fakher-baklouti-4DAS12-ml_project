@@ -14,3 +14,22 @@ mlflow.db
 
 # Fichiers système
 .DS_Store
+
+# Modèles et artefacts générés
+*.joblib
+*.pkl
+*.pickle
+models/
+artifacts/
+
+# Configuration sensible
+.env
+.env.*
+!.env.example
+
+# Données volumineuses
+*.parquet
+*.feather
+
+# Copie locale du dépôt
+fakher-baklouti-4DAS12-ml_project/
