@@ -1,0 +1,16 @@
+# Environnement Python
+venv/
+__pycache__/
+*.py[cod]
+
+# MLflow
+mlruns/
+mlflow.db
+
+# Tests et qualité du code
+.pytest_cache/
+.pylint.d/
+.coverage
+
+# Fichiers système
+.DS_Store
