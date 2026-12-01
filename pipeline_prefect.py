@@ -3,7 +3,8 @@
 import argparse
 import subprocess
 import sys
-
+import shutil
+from pathlib import Path
 from prefect import flow, task
 
 from model_pipeline import (
@@ -26,6 +27,30 @@ def install_dependencies():
     )
 
     print("Dependencies installed successfully!")
+
+
+@task(name="Clone Git Repository")
+def clone_repository():
+    """Clone or update the project from the remote Git repository."""
+    git_executable = shutil.which("git")
+    repository_url = (
+        "https://github.com/fakherbaklouti/fakher-baklouti-4DAS12-ml_project.git"
+    )
+
+    destination = Path.home() / "ml_project_clone"
+
+    if destination.exists():
+        subprocess.run(
+            [git_executable, "-C", str(destination), "pull"],
+            check=True,
+        )
+    else:
+        subprocess.run(
+            [git_executable, "clone", repository_url, str(destination)],
+            check=True,
+        )
+
+    print("Git repository retrieved successfully!")
 
 
 @task(name="Format Code")
@@ -158,6 +183,8 @@ def evaluate():
 @flow(name="all")
 def run_all():
     """Execute preparation, training, saving, and evaluation."""
+    clone_repository()
+    install_dependencies()
     code()
     data = prepare_data_task()
     x_train, x_test, y_train, y_test = data
