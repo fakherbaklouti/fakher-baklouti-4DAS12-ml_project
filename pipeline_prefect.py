@@ -13,6 +13,7 @@ from model_pipeline import (
     save_model,
     load_model,
     evaluate_model,
+    predict,
 )
 
 
@@ -180,6 +181,38 @@ def evaluate():
     return evaluate_model_task(model, x_test, y_test)
 
 
+@flow(name="predict")
+def predict_flow():
+    """Generate a prediction using the saved machine learning model."""
+    data = prepare_data_task()
+    _, x_test, _, _ = data
+
+    features = x_test[:1]
+    prediction = predict(features)
+
+    print("Prediction result:", prediction)
+
+    return prediction
+
+
+@flow(name="install")
+def install():
+    """Install project dependencies."""
+    install_dependencies()
+
+
+@flow(name="clean")
+def clean():
+    """Remove temporary project files."""
+    for directory in [".pytest_cache", "__pycache__"]:
+        path = Path(directory)
+        if path.exists():
+            shutil.rmtree(path)
+            print(f"Removed {directory}")
+
+    print("Project cleanup completed!")
+
+
 @flow(name="all")
 def run_all():
     """Execute preparation, training, saving, and evaluation."""
@@ -201,7 +234,15 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--flow",
-        choices=["all", "train", "evaluate", "code"],
+        choices=[
+            "all",
+            "train",
+            "evaluate",
+            "code",
+            "predict",
+            "install",
+            "clean",
+        ],
         required=True,
     )
 
@@ -215,3 +256,9 @@ if __name__ == "__main__":
         evaluate()
     elif args.flow == "code":
         code()
+    elif args.flow == "predict":
+        predict_flow()
+    elif args.flow == "install":
+        install()
+    elif args.flow == "clean":
+        clean()
