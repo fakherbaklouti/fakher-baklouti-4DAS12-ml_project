@@ -34,8 +34,11 @@ def install_dependencies():
 def clone_repository():
     """Clone or update the project from the remote Git repository."""
     git_executable = shutil.which("git")
-    repository_url = (
-        "https://github.com/fakherbaklouti/fakher-baklouti-4DAS12-ml_project.git"
+    repository_url = "".join(
+        (
+            "https://github.com/fakherbaklouti/",
+            "fakher-baklouti-4DAS12-ml_project.git",
+        )
     )
 
     destination = Path.home() / "ml_project_clone"
@@ -113,6 +116,42 @@ def run_unit_tests():
     """Execute unit tests using Pytest."""
     subprocess.run(
         [sys.executable, "-m", "pytest", "-v"],
+        check=True,
+    )
+
+
+@task(name="Run FastAPI")
+def run_api_server():
+    """Start the FastAPI server using Uvicorn."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app:app",
+            "--reload",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8000",
+        ],
+        check=True,
+    )
+
+
+@task(name="Run Streamlit")
+def run_streamlit_server():
+    """Start the Streamlit web interface."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            "streamlit_app.py",
+            "--server.port",
+            "8501",
+        ],
         check=True,
     )
 
@@ -213,6 +252,18 @@ def clean():
     print("Project cleanup completed!")
 
 
+@flow(name="api")
+def api():
+    """Run the FastAPI server through Prefect."""
+    run_api_server()
+
+
+@flow(name="ui")
+def ui():
+    """Run the Streamlit interface through Prefect."""
+    run_streamlit_server()
+
+
 @flow(name="all")
 def run_all():
     """Execute preparation, training, saving, and evaluation."""
@@ -230,7 +281,8 @@ def run_all():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Prefect Machine Learning Pipeline")
+    description = "Prefect Machine Learning Pipeline"
+    parser = argparse.ArgumentParser(description=description)
 
     parser.add_argument(
         "--flow",
@@ -242,6 +294,8 @@ if __name__ == "__main__":
             "predict",
             "install",
             "clean",
+            "api",
+            "ui",
         ],
         required=True,
     )
@@ -262,3 +316,7 @@ if __name__ == "__main__":
         install()
     elif args.flow == "clean":
         clean()
+    elif args.flow == "api":
+        api()
+    elif args.flow == "ui":
+        ui()

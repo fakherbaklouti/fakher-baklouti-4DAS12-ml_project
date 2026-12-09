@@ -49,12 +49,21 @@ def prepare_data(data_path="Churn_Modelling.csv"):
     return x_train_scaled, x_test_scaled, y_train, y_test
 
 
-def train_model(x_train, y_train):
-    """Train a Random Forest classification model."""
-    # Création du modèle Random Forest
-    model = RandomForestClassifier(n_estimators=100, random_state=1)
+def train_model(
+    x_train,
+    y_train,
+    n_estimators=100,
+    max_depth=None,
+    min_samples_split=2,
+):
+    """Train a configurable Random Forest classification model."""
+    model = RandomForestClassifier(
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        min_samples_split=min_samples_split,
+        random_state=1,
+    )
 
-    # Entraînement du modèle
     model.fit(x_train, y_train)
 
     return model
@@ -88,12 +97,15 @@ def load_model(model_path="model.joblib"):
     return model
 
 
-def predict(features):
-    """Generate predictions using the saved model."""
-    # Chargement du modèle sauvegardé
-    model = load_model("model.joblib")
+def predict(features, model=None, scaler=None):
+    """Generate predictions using the saved model and optional scaler."""
 
-    # Prédiction
+    if model is None:
+        model = load_model("model.joblib")
+
+    if scaler is not None:
+        features = scaler.transform(features)
+
     prediction = model.predict(features)
 
     return prediction

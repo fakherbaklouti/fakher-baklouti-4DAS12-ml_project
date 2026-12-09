@@ -4,10 +4,13 @@ scikit-learn
 matplotlib
 jupyter
 mlflow
-fastapi
-uvicorn
+fastapi==0.150.0
+uvicorn==0.54.0
 joblib
 prefect
 black
 bandit
 pytest
+flake8==7.5.0
+streamlit==1.68.0
+requests==2.34.2

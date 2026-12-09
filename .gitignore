@@ -33,3 +33,6 @@ artifacts/
 
 # Copie locale du dépôt
 fakher-baklouti-4DAS12-ml_project/
+# Fichiers de test et journaux locaux
+*.log
+test_customers.csv
