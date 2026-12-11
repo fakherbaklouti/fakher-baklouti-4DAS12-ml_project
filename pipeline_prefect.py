@@ -1,20 +1,33 @@
 """Prefect workflows for the customer churn machine learning pipeline."""
 
 import argparse
-import subprocess
-import sys
 import shutil
+import subprocess  # nosec B404
+import sys
+import time
+import urllib.request
 from pathlib import Path
-from prefect import flow, task
+
+import mlflow
+from mlflow import MlflowClient
+from prefect import flow, get_run_logger, task
 
 from model_pipeline import (
-    prepare_data,
-    train_model,
-    save_model,
-    load_model,
+    EXPERIMENT_NAME,
+    MLFLOW_TRACKING_URI,
+    REGISTERED_MODEL_NAME,
     evaluate_model,
+    evaluate_model_with_mlflow,
+    load_model,
     predict,
+    prepare_data,
+    save_model,
+    train_model_with_mlflow,
 )
+
+# Écoute sur toutes les interfaces : accès depuis Windows quand on est dans WSL
+ALL_INTERFACES = "0.0.0.0"  # nosec B104
+MLFLOW_PORT = MLFLOW_TRACKING_URI.rsplit(":", 1)[-1].strip("/")
 
 
 @task(name="Install Dependencies")
@@ -131,7 +144,7 @@ def run_api_server():
             "app:app",
             "--reload",
             "--host",
-            "0.0.0.0",
+            ALL_INTERFACES,
             "--port",
             "8000",
         ],
@@ -164,10 +177,102 @@ def prepare_data_task():
 
 
 @task(name="Train Model")
-def train_model_task(x_train, y_train):
-    """Train the machine learning model."""
+def train_model_task(x_train, y_train, hyperparams=None, run_name=None):
+    """Train the model in a new MLflow run and return (model, run_id)."""
     print("Training model...")
-    return train_model(x_train, y_train)
+    model, run_id = train_model_with_mlflow(
+        x_train, y_train, hyperparams=hyperparams, run_name=run_name
+    )
+    print(f"Training logged to MLflow (run_id={run_id})")
+    return model, run_id
+
+
+@task(name="Log Evaluation To MLflow")
+def evaluate_and_log_task(model, x_test, y_test, run_id):
+    """Compute metrics and artefacts, and log them in the training run."""
+    print("Evaluating model and logging to MLflow...")
+    return evaluate_model_with_mlflow(model, x_test, y_test, run_id)
+
+
+@task(name="Check MLflow Server")
+def is_mlflow_up():
+    """Return True if the MLflow tracking server answers on /health."""
+    try:
+        with urllib.request.urlopen(  # nosec B310
+            f"{MLFLOW_TRACKING_URI}/health", timeout=2
+        ) as response:
+            return response.read().decode().strip() == "OK"
+    except OSError:
+        return False
+
+
+@task(name="Start MLflow Server")
+def start_mlflow_server():
+    """Start the MLflow tracking server (SQLite backend) in the background."""
+    with open("mlflow.log", "ab") as log_file:
+        subprocess.Popen(  # pylint: disable=consider-using-with
+            [
+                sys.executable,
+                "-m",
+                "mlflow",
+                "server",
+                "--backend-store-uri",
+                "sqlite:///mlflow.db",
+                "--host",
+                ALL_INTERFACES,
+                "--port",
+                MLFLOW_PORT,
+            ],
+            stdout=log_file,
+            stderr=log_file,
+            start_new_session=True,
+        )
+
+
+@task(name="Wait For MLflow", retries=15, retry_delay_seconds=2)
+def wait_for_mlflow():
+    """Fail (and let Prefect retry) until the server answers."""
+    if not is_mlflow_up.fn():
+        raise RuntimeError("MLflow server is not ready yet")
+    return True
+
+
+@task(name="Stop MLflow Server")
+def stop_mlflow_server():
+    """Stop the MLflow tracking server."""
+    pkill = shutil.which("pkill")
+    if pkill:
+        subprocess.run([pkill, "-f", "mlflow server"], check=False)  # nosec B603
+
+
+@task(name="Register Best Models")
+def register_best_models_task(metric="f1"):
+    """Register the 2 best runs: champion (best) and challenger (2nd)."""
+    client = MlflowClient()
+    experiment = client.get_experiment_by_name(EXPERIMENT_NAME)
+    runs = client.search_runs(
+        [experiment.experiment_id],
+        filter_string=f"attributes.status = 'FINISHED' and metrics.{metric} > 0",
+        order_by=[f"metrics.{metric} DESC", "metrics.roc_auc DESC"],
+        max_results=2,
+    )
+    result = {}
+    for alias, run in zip(["champion", "challenger"], runs):
+        # MLflow 3 : le modèle est un « Logged Model » lié au run
+        logged_model = client.search_logged_models(
+            experiment_ids=[experiment.experiment_id],
+            filter_string=f"source_run_id = '{run.info.run_id}'",
+        )[0]
+        version = mlflow.register_model(
+            f"models:/{logged_model.model_id}", REGISTERED_MODEL_NAME
+        )
+        client.set_registered_model_alias(REGISTERED_MODEL_NAME, alias, version.version)
+        result[alias] = version.version
+        print(
+            f"{alias}: version {version.version} <- {run.info.run_name} "
+            f"({metric}={run.data.metrics[metric]:.4f})"
+        )
+    return result
 
 
 @task(name="Save Model")
@@ -200,13 +305,43 @@ def code():
     run_unit_tests()
 
 
-@flow(name="train")
-def train():
-    """Prepare data and train the machine learning model."""
-    data = prepare_data_task()
-    x_train, _, y_train, _ = data
+@flow(name="mlflow")
+def mlflow_server():
+    """Start the MLflow tracking server if it is not already running."""
+    logger = get_run_logger()
+    if is_mlflow_up():
+        logger.info("MLflow already running on %s", MLFLOW_TRACKING_URI)
+        return
+    start_mlflow_server()
+    time.sleep(2)
+    wait_for_mlflow()
+    logger.info("MLflow started on %s", MLFLOW_TRACKING_URI)
 
-    return train_model_task(x_train, y_train)
+
+@flow(name="mlflow-stop")
+def mlflow_stop():
+    """Stop the MLflow tracking server."""
+    stop_mlflow_server()
+
+
+@flow(name="train")
+def train(hyperparams=None, run_name=None):
+    """Prepare data, train, evaluate and save the model (tracked in MLflow)."""
+    mlflow_server()
+    x_train, x_test, y_train, y_test = prepare_data_task()
+
+    model, run_id = train_model_task(x_train, y_train, hyperparams, run_name)
+    metrics = evaluate_and_log_task(model, x_test, y_test, run_id)
+    save_model_task(model)
+
+    return metrics
+
+
+@flow(name="register")
+def register(metric="f1"):
+    """Register the best runs in the Model Registry (champion/challenger)."""
+    mlflow_server()
+    return register_best_models_task(metric)
 
 
 @flow(name="evaluate")
@@ -266,18 +401,11 @@ def ui():
 
 @flow(name="all")
 def run_all():
-    """Execute preparation, training, saving, and evaluation."""
+    """Execute setup, quality checks, then training with MLflow tracking."""
     clone_repository()
     install_dependencies()
     code()
-    data = prepare_data_task()
-    x_train, x_test, y_train, y_test = data
-
-    model = train_model_task(x_train, y_train)
-
-    save_model_task(model)
-
-    return evaluate_model_task(model, x_test, y_test)
+    return train()
 
 
 if __name__ == "__main__":
@@ -296,16 +424,29 @@ if __name__ == "__main__":
             "clean",
             "api",
             "ui",
+            "mlflow",
+            "mlflow-stop",
+            "register",
         ],
         required=True,
     )
+    parser.add_argument("--n-estimators", type=int, default=100)
+    parser.add_argument("--max-depth", type=int, default=None)
+    parser.add_argument("--min-samples-split", type=int, default=2)
+    parser.add_argument("--run-name", default=None)
+    parser.add_argument("--metric", default="f1")
 
     args = parser.parse_args()
+    cli_hyperparams = {
+        "n_estimators": args.n_estimators,
+        "max_depth": args.max_depth,
+        "min_samples_split": args.min_samples_split,
+    }
 
     if args.flow == "all":
         run_all()
     elif args.flow == "train":
-        train()
+        train(cli_hyperparams, args.run_name)
     elif args.flow == "evaluate":
         evaluate()
     elif args.flow == "code":
@@ -320,3 +461,9 @@ if __name__ == "__main__":
         api()
     elif args.flow == "ui":
         ui()
+    elif args.flow == "mlflow":
+        mlflow_server()
+    elif args.flow == "mlflow-stop":
+        mlflow_stop()
+    elif args.flow == "register":
+        register(args.metric)
